@@ -28,7 +28,7 @@ practice matching UVs are rare and this is not worth designing the format around
   preppy container builds KTX-Software from source with it until a release vendors a
   fixed basis_universal. (`--clevel 2` was used as a mitigation before the root cause
   was known. It only escaped the bug on some textures.) The containers declare the patch
-  in `PREPPY_KTX_PATCHES`. preppy folds it into the asset hash, since patched and
+  in `PREPPY_KTX_PATCHES`. preppy folds it into ETC1S asset hashes, since patched and
   unpatched builds share a `ktx --version`, and refuses ETC1S on an undeclared `ktx`
   unless `--allow-unpatched-ktx` is given. A **texture gate** (default on)
   checks every encoded mip level against the same chain left uncompressed and

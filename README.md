@@ -38,6 +38,8 @@ deps installed once as shown above.
 > encoder in every KTX-Software release to date (including `brew install ktx` and the
 > release `.deb`s) sums a cluster's colours in float32. On textures with large bright
 > areas it can write flat grey blocks into some mip levels ([#5](https://github.com/educelab/preppy/issues/5)).
+> KTX-Software has merged the fix ([KTX-Software#1336](https://github.com/KhronosGroup/KTX-Software/pull/1336)),
+> but no release contains it yet.
 > The [Docker](#docker) and Singularity images build KTX-Software from source with
 > the fix in [`docker/patches/ktx-software/`](docker/patches/ktx-software/) and
 > declare it in `PREPPY_KTX_PATCHES`. Without that declaration `preppy` refuses
@@ -186,7 +188,7 @@ current hashed URIs. Useful flags:
 | `--ktx2-mode {etc1s,uastc}` | KTX2/Basis codec (default `etc1s`, at the encoder's default effort; needs the patched `ktx` in the preppy container, see preppy#5) |
 | `--allow-unpatched-ktx` | encode ETC1S with a `ktx` not declared patched (see the note under Installation) |
 | `--no-texture-check` | skip the texture gate: every mip level of each encoded KTX2 checked against the same chain left uncompressed (default on; about 35 s per 8K texture) |
-| `--on-texture-defect {fail,warn}` | action when a texture fails the gate (default `fail`) |
+| `--on-texture-defect {fail,warn}` | action when a texture fails the gate, or the gate can't run (default `fail`) |
 | `-s/--decimate-error FLOAT` | gltfpack `-si` target (default `0.2`) |
 | `--no-decimate` | meshopt-compress without simplifying |
 | `--nodata-fill COLOR` | default atlas no-data fill (hex, `#` optional) to back-fill from the nearest chart pixel |

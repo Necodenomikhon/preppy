@@ -79,7 +79,9 @@ sample.
 - Switching the default codec to UASTC (avoids the bug, but 3.3× size).
 - Viewer (`dri-voyager`) changes. The viewer renders valid data faithfully.
 - Fixing basis_universal or KTX-Software upstream. Reported as basis_universal#476 and
-  KTX-Software#1324; the patch is dropped once a release vendors the fix.
+  KTX-Software#1324. KTX-Software merged the fix (#1336, unreleased as of 2026-12-14)
+  and basis_universal has a PR (#478); the patch is dropped once a KTX-Software release
+  contains it (plan Task 3.5).
 
 ## Technical Notes
 - The gate (plan Task 2.1) decodes with `ktx extract --raw` and compares each level

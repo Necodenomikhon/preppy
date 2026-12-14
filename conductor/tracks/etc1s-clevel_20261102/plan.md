@@ -176,10 +176,21 @@ no longer needed and Phase 6 removes it.
         - [KhronosGroup/KTX-Software#1324](https://github.com/KhronosGroup/KTX-Software/issues/1324):
           the effect on `ktx create`, why the shared mip-chain codebook matters, and a
           request to vendor the fix or carry the patch.
-      - **To drop the patch** (`docker/patches/ktx-software/`): watch both issues. Once a
-        KTX-Software release vendors the fix, bump `KTX_VERSION` and remove the
-        patch and `KTX_PATCHES`. The `REQUIRED_KTX_PATCH` check would also need to
-        recognise the fixed release.
+      - **Upstream status (2026-12-14):**
+        - KTX-Software#1324: Mark Callow reproduced it with the FE2 PNG preppy passes
+          to `ktx create` (sent by email; the image isn't public), and merged
+          [KTX-Software#1336](https://github.com/KhronosGroup/KTX-Software/pull/1336),
+          our `double` patch applied to its vendored copy, to `main`. Issue closed. No
+          release contains it yet (latest: v5.0.0-rc2). He also concluded #759 is a
+          different problem (uncorrelated metallic/roughness channels in ETC1S RGB).
+        - basis_universal: fix submitted as
+          [BinomialLLC/basis_universal#478](https://github.com/BinomialLLC/basis_universal/pull/478)
+          (integer sums, as its OpenCL kernel does; bit-identical output wherever the
+          old float sum was exact). Open, no response yet; #476 also open.
+      - **To drop the patch:** on the first KTX-Software release that contains #1336,
+        follow `docker/patches/ktx-software/README.md`: bump `KTX_VERSION`, delete the
+        patch and its `KTX_PATCHES` id, and set `texture.KTX_FIXED_RELEASE` so that
+        release passes the ETC1S check without a declared patch.
 - [ ] Task 3.6: *(from 1.6; needs cluster access)* Time a full 6-variant preppy run on a
       cluster node against webify's `--time=1:00:00` Slurm limit. *Revised:* time it
       with the patched container from Phase 5, at the effort level chosen in Task 4.5;
@@ -401,6 +412,24 @@ distinguishable from unpatched ones.
         Actions or upstream after the PR). The CI `integration` job installs no `ktx`,
         so its KTX2 tests still skip. In the image they all run (Task 5.1).
 
+- [x] Task 5.7: Review round 1 on PR #6 (csparker247, 2026-12-12), all nine notes:
+      - Hash: `ktx2_codec_args` and `ktx_patches` go into ETC1S hashes only
+        (`ktx2_hash_config`); UASTC configs match `develop`, so UASTC names don't change.
+      - Gate: `--on-texture-defect` also covers a check that can't run
+        (`check_texture`); levels are skipped by block count (< 4,096) rather than
+        short side, so thin atlases are checked, with a warning when no level is;
+        levels are memory-mapped and compared in strips with integer block sums.
+      - Build: `PREPPY_KTX_PATCHES` in the Singularity image is written from
+        `KTX_PATCHES` in `%post`; both patch loops skip an empty glob, and the patch
+        folder keeps a README so the `COPY` survives; `require_patched_ktx` also
+        accepts `ktx >= texture.KTX_FIXED_RELEASE` (`None` until a release has
+        KTX-Software#1336).
+      - UX: the refusal names only CLI options; `preppy-check-tools` reports the
+        encoder fix (`NO FIX` fails the check).
+      - Comments: the new 4–6 line blocks cut to 2–3, the reasoning moved into
+        docstrings, the patch header and the patch folder's README.
+      Merged `develop` (preppy-config, #7; `CLAUDE.md` conflict only).
+
 ### Verification
 - [x] An image built from the branch re-encodes FE2 clean at the chosen effort level;
       `python -m pytest tests/` green; the hash test shows patched and unpatched
@@ -419,7 +448,8 @@ triage tooling uses the gate's code.
       - `validate_ktx2`, `check_levels`, `block_defect_fraction`, `TextureCheckResult`,
         `reference_ktx2_cmd`, `extract_levels_cmd`, `_decode_levels`,
         `_ktx2_dimensions` and the gate constants in `texture.py`;
-      - the `file_prep` wiring and the `--texture-check` / `--on-texture-defect` flags;
+      - the `file_prep` wiring (`check_texture`) and the `--texture-check` /
+        `--on-texture-defect` flags;
       - their tests.
 
       `ktx2_codec_args` stays (the hash uses it). The gate isn't in the hash, so asset

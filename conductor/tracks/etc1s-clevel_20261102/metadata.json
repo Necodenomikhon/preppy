@@ -4,7 +4,7 @@
   "type": "bug",
   "status": "in_progress",
   "created": "2026-11-02T00:00:00Z",
-  "updated": "2026-11-06T00:00:00Z",
+  "updated": "2026-12-14T00:00:00Z",
   "depends_on": [],
   "issue": "https://github.com/educelab/preppy/issues/5",
   "branch": "5-etc1s-encode-at-default-clevel-corrupts-near-white-regions-of-grayscale-textures",
@@ -13,8 +13,8 @@
     "completed": 3
   },
   "tasks": {
-    "total": 30,
-    "completed": 20
+    "total": 31,
+    "completed": 21
   },
   "current_phase": 5,
   "current_task": "5.6",
