@@ -8,17 +8,13 @@
 # the buildx-provided TARGETARCH.
 ARG BASE_IMAGE=python:3.11-slim
 
-# KTX-Software version and the patches it is built with. KTX_PATCHES must name
-# exactly the files in docker/patches/ktx-software/ (NNNN-<id>.patch -> <id>);
-# the build stage checks that. preppy refuses ETC1S without the encoder patch.
+# KTX-Software and its patches: KTX_PATCHES names exactly the files in
+# docker/patches/ktx-software/ (NNNN-<id>.patch -> <id>); the build checks it.
 ARG KTX_VERSION=5.0.0-rc2
 ARG KTX_PATCHES=basisu-etc1-optimizer-double-average
 
 # --- Stage 1: KTX-Software from source, patched (preppy#5) --------------------
-# The basis_universal ETC1S encoder that KTX-Software vendors sums a cluster's
-# colours in float32, so large bright areas can be encoded as flat grey blocks.
-# The release .debs carry that bug, so `ktx` is built here with the fix. Drop
-# this stage for a release .deb once KTX-Software vendors a fixed basis_universal.
+# The release .debs carry the ETC1S encoder bug; see the patch header.
 FROM ${BASE_IMAGE} AS ktx-build
 ARG TARGETARCH
 ARG KTX_VERSION
@@ -31,12 +27,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY docker/patches/ktx-software/ /patches/
 RUN set -eux; \
-    found="$(ls /patches/*.patch | sed -E 's#.*/[0-9]+-(.*)\.patch$#\1#' | sort | xargs)"; \
+    found="$(find /patches -maxdepth 1 -name '*.patch' -printf '%f\n' | sed -E 's/^[0-9]+-(.*)\.patch$/\1/' | sort | xargs)"; \
     declared="$(echo ${KTX_PATCHES} | tr ', ' '\n\n' | sed '/^$/d' | sort | xargs)"; \
     [ "$found" = "$declared" ] || { echo "KTX_PATCHES ($declared) != patch files ($found)" >&2; exit 1; }; \
     git clone --depth 1 --branch "v${KTX_VERSION}" \
         https://github.com/KhronosGroup/KTX-Software.git /src; \
-    for p in /patches/*.patch; do git -C /src apply --verbose "$p"; done; \
+    for p in /patches/*.patch; do [ -e "$p" ] || continue; git -C /src apply --verbose "$p"; done; \
     case "${TARGETARCH}" in \
         amd64) sse=ON ;; \
         arm64) sse=OFF ;; \
@@ -114,10 +110,8 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && rm -rf /var/lib/apt/lists/* \
     && node -v
 
-# KTX-Software (provides `ktx create`; `toktx` was removed in v5), built and
-# patched in the ktx-build stage. PREPPY_KTX_PATCHES declares the patches to
-# preppy: they go into the asset hash, and ETC1S refuses to run without the
-# encoder fix (preppy#5).
+# KTX-Software from the ktx-build stage. PREPPY_KTX_PATCHES tells preppy which
+# patches it carries (hashed; ETC1S needs the encoder fix, preppy#5).
 ARG KTX_PATCHES
 COPY --from=ktx-build /opt/ktx/ /usr/local/
 ENV PREPPY_KTX_PATCHES=${KTX_PATCHES}

@@ -49,23 +49,24 @@ From: python:3.11-slim
       nodejs
   node -v
 
-  # Install KTX-Software (>= v5, provides `ktx create`; toktx was removed in v5),
-  # built from source with the patches in docker/patches/ktx-software/ (preppy#5).
-  # The basis_universal ETC1S encoder it vendors sums a cluster's colours in
-  # float32, so large bright areas can be encoded as flat grey blocks; the release
-  # .debs carry that bug. Keep KTX_VERSION / KTX_PATCHES in step with the
-  # Dockerfile, and set the same PREPPY_KTX_PATCHES in %environment below.
+  # KTX-Software (>= v5) from source with docker/patches/ktx-software/ applied
+  # (preppy#5). Keep KTX_VERSION / KTX_PATCHES in step with the Dockerfile.
   KTX_VERSION=5.0.0-rc2
   KTX_PATCHES="basisu-etc1-optimizer-double-average"
   PATCH_DIR=/usr/local/educelab/preppy/docker/patches/ktx-software
-  found="$(ls ${PATCH_DIR}/*.patch | sed -E 's#.*/[0-9]+-(.*)\.patch$#\1#' | sort | xargs)"
+  found="$(find ${PATCH_DIR} -maxdepth 1 -name '*.patch' -printf '%f\n' | sed -E 's/^[0-9]+-(.*)\.patch$/\1/' | sort | xargs)"
   declared="$(echo ${KTX_PATCHES} | tr ', ' '\n\n' | sed '/^$/d' | sort | xargs)"
   [ "$found" = "$declared" ] || { echo "KTX_PATCHES ($declared) != patch files ($found)" >&2; exit 1; }
+  # Declare what was built, from the same variable, for preppy to hash and check.
+  echo "export PREPPY_KTX_PATCHES=\"${declared}\"" >> "${APPTAINER_ENVIRONMENT:-$SINGULARITY_ENVIRONMENT}"
   DEBIAN_FRONTEND=noninteractive apt install -y --no-install-recommends \
       ca-certificates cmake ninja-build
   git clone --depth 1 --branch "v${KTX_VERSION}" \
       https://github.com/KhronosGroup/KTX-Software.git /tmp/ktx-src
-  for p in ${PATCH_DIR}/*.patch; do git -C /tmp/ktx-src apply --verbose "$p"; done
+  for p in ${PATCH_DIR}/*.patch; do
+      [ -e "$p" ] || continue  # no patches left once upstream is fixed
+      git -C /tmp/ktx-src apply --verbose "$p"
+  done
   # Release options as in KTX-Software's own Linux (x86_64) package job, tools only.
   cmake -S /tmp/ktx-src -B /tmp/ktx-build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -113,9 +114,7 @@ From: python:3.11-slim
 %environment
   # Headless offscreen GL backend for the pyrender model-preview thumbnail.
   export PYOPENGL_PLATFORM=osmesa
-  # The patches ktx was built with (%post). preppy hashes them, and refuses ETC1S
-  # without the encoder fix (preppy#5). Keep in step with KTX_PATCHES above.
-  export PREPPY_KTX_PATCHES="basisu-etc1-optimizer-double-average"
+  # PREPPY_KTX_PATCHES is written by %post from KTX_PATCHES.
 
 %runscript
 #!/bin/bash
