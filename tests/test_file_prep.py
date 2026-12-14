@@ -202,6 +202,60 @@ def test_hash_name_tracks_ktx_patches(monkeypatch, tmp_path):
     assert patched != unpatched
 
 
+def test_uastc_hash_ignores_ktx_patches_and_codec_args(monkeypatch, tmp_path):
+    # Only ETC1S output changes with the encoder patch, so a UASTC asset keeps
+    # its name across patched and unpatched ktx (review on #6).
+    _patch_chain(monkeypatch, tmp_path, _HAUSDORFF_OK)
+    (tmp_path / 't.png').write_bytes(b'texture')
+    (tmp_path / 'x').write_text('newmtl m\nmap_Kd t.png\n')
+    opts = _stub_opts(hash_names=True, ktx2_mode='uastc')
+    monkeypatch.setenv(file_prep.tools.KTX_PATCHES_ENV, file_prep.texture.REQUIRED_KTX_PATCH)
+    patched = _run_variant(tmp_path, opts)['name']
+    monkeypatch.delenv(file_prep.tools.KTX_PATCHES_ENV)
+    assert _run_variant(tmp_path, opts)['name'] == patched
+
+
+def test_ktx2_hash_config_only_for_etc1s(monkeypatch):
+    # UASTC adds nothing, so its hash is the same as before preppy#5.
+    assert file_prep.ktx2_hash_config('uastc') == {}
+    monkeypatch.setenv(file_prep.tools.KTX_PATCHES_ENV, 'p')
+    assert file_prep.ktx2_hash_config('etc1s') == {
+        'ktx2_codec_args': file_prep.texture.ktx2_codec_args('etc1s'),
+        'ktx_patches': ['p']}
+
+
+def _raise_check(png, ktx2, **k):
+    raise RuntimeError('ktx extract wrote unexpected levels [0, 2]')
+
+
+def test_texture_check_error_follows_warn_policy(monkeypatch, tmp_path, caplog):
+    # A check that can't run must not stop a --on-texture-defect warn batch
+    # (review on #6).
+    _patch_chain(monkeypatch, tmp_path, _HAUSDORFF_OK)
+    monkeypatch.setattr(file_prep.texture, 'validate_ktx2', _raise_check)
+    with caplog.at_level(logging.WARNING):
+        res = _run_variant(tmp_path, _stub_opts(on_texture_defect='warn'))
+    assert res['name'] == 'O_rgb.glb'
+    assert 'could not be checked' in caplog.text
+
+
+def test_texture_check_error_fails_by_default(monkeypatch, tmp_path):
+    _patch_chain(monkeypatch, tmp_path, _HAUSDORFF_OK)
+    monkeypatch.setattr(file_prep.texture, 'validate_ktx2', _raise_check)
+    with pytest.raises(RuntimeError, match='could not be checked'):
+        _run_variant(tmp_path, _stub_opts())
+
+
+def test_texture_check_warns_when_no_level_was_checked(monkeypatch, tmp_path, caplog):
+    # Too small for any level to qualify: say so rather than log a pass.
+    _patch_chain(monkeypatch, tmp_path, _HAUSDORFF_OK,
+                 TextureCheckResult(level_fractions=()))
+    with caplog.at_level(logging.INFO):
+        res = _run_variant(tmp_path, _stub_opts())
+    assert res['name'] == 'O_rgb.glb'
+    assert 'not checked' in caplog.text and 'texture-checked' not in caplog.text
+
+
 def test_allow_unpatched_ktx_cli_default():
     parser = file_prep._build_parser()
     assert parser.parse_args(['-i', 'x.json']).allow_unpatched_ktx is False

@@ -41,18 +41,18 @@ from preppy import tools
 
 PathLike = Union[str, Path]
 
-#: KTX2 encode modes -> the ``ktx create`` codec options. ETC1S runs at the
-#: encoder's default effort, stated explicitly. That needs the patched encoder
-#: (docker/patches/ktx-software): an unpatched one miscomputes the average colour
-#: of large bright clusters and encodes them as flat grey blocks (preppy#5).
+#: KTX2 encode mode -> ``ktx create`` codec options. ETC1S at the default effort
+#: is clean only with the encoder fix (:func:`require_patched_ktx`, preppy#5).
 _KTX_CODEC_ARGS = {
     'etc1s': ['--encode', 'basis-lz', '--clevel', '1'],
     'uastc': ['--encode', 'uastc'],
 }
 
-#: The KTX-Software patch ETC1S encoding needs, as declared by the build in
-#: ``PREPPY_KTX_PATCHES`` (docker/patches/ktx-software/0001-<this id>.patch).
+#: The encoder-fix patch id ETC1S needs in ``PREPPY_KTX_PATCHES``.
 REQUIRED_KTX_PATCH = 'basisu-etc1-optimizer-double-average'
+#: First KTX-Software release with the fix built in (KTX-Software#1336), as
+#: ``tools.parse_ktx_release`` returns it. ``None`` until that release ships.
+KTX_FIXED_RELEASE: Optional[Tuple[int, int, int, int]] = None
 
 
 def normalize_cmd(src: Path, dst: Path, max_dim: int = 8192) -> List[str]:
@@ -284,20 +284,43 @@ def normalize(src: PathLike, dst: Optional[PathLike] = None, *,
     return dst
 
 
+def ktx_has_encoder_fix() -> bool:
+    """Whether ``ktx`` has the ETC1S encoder fix (preppy#5).
+
+    True when :data:`REQUIRED_KTX_PATCH` is declared in ``PREPPY_KTX_PATCHES``,
+    or the installed ``ktx`` is at least :data:`KTX_FIXED_RELEASE`.
+    """
+    if REQUIRED_KTX_PATCH in tools.ktx_patches():
+        return True
+    if KTX_FIXED_RELEASE is None:
+        return False
+    release = tools.ktx_release()
+    return release is not None and release >= KTX_FIXED_RELEASE
+
+
 def require_patched_ktx(mode: str) -> None:
-    """Refuse an ETC1S encode unless ``ktx`` is declared patched.
+    """Refuse an ETC1S encode unless :func:`ktx_has_encoder_fix`.
 
     An unpatched basis_universal encoder sums a cluster's colours in float32, so
     large bright areas can come out as flat grey blocks in some mip levels
     (preppy#5). UASTC doesn't use that code path.
     """
-    if mode == 'etc1s' and REQUIRED_KTX_PATCH not in tools.ktx_patches():
-        raise RuntimeError(
-            f'ETC1S needs a ktx built with the {REQUIRED_KTX_PATCH!r} patch '
-            f'(docker/patches/ktx-software/, preppy#5); an unpatched encoder can '
-            f'write flat grey blocks into large bright areas. Use the preppy '
-            f'container, which declares it in {tools.KTX_PATCHES_ENV}, or pass '
-            f'--allow-unpatched-ktx (allow_unpatched=True) to encode anyway.')
+    if mode != 'etc1s' or ktx_has_encoder_fix():
+        return
+    fixed = ''
+    if KTX_FIXED_RELEASE is not None:
+        fixed = f', or KTX-Software {_fmt_release(KTX_FIXED_RELEASE)} or later'
+    raise RuntimeError(
+        f'ETC1S needs a ktx with the basis_universal encoder fix (preppy#5): the '
+        f'{REQUIRED_KTX_PATCH!r} patch, declared in {tools.KTX_PATCHES_ENV}'
+        f'{fixed}. Without it, large bright areas can encode as flat grey '
+        f'blocks. Use the preppy container, or pass --allow-unpatched-ktx to '
+        f'encode anyway.')
+
+
+def _fmt_release(r: Tuple[int, int, int, int]) -> str:
+    base = f'v{r[0]}.{r[1]}.{r[2]}'
+    return base if r[3] == tools.KTX_FINAL else f'{base}-rc{r[3]}'
 
 
 def encode_ktx2(png: PathLike, dst: Optional[PathLike] = None, *,
@@ -319,18 +342,14 @@ def encode_ktx2(png: PathLike, dst: Optional[PathLike] = None, *,
     return dst
 
 
-#: Texture gate (preppy#5). A mip level fails when more than
-#: ``TEXTURE_DEFECT_MAX_FRACTION`` of its 4x4 blocks have a mean differing from
-#: the same-filter uncompressed reference by more than
-#: ``TEXTURE_DEFECT_THRESHOLD`` (8-bit) in any channel. On the measured catalog
-#: textures, defective ETC1S encodes reached 7.8-17.8% at their worst level and
-#: clean ones stayed under 0.25%.
+#: Texture gate (preppy#5): a level fails when over MAX_FRACTION of its 4x4
+#: blocks differ from the reference by over THRESHOLD (8-bit) in any channel.
 TEXTURE_DEFECT_THRESHOLD = 25
 TEXTURE_DEFECT_MAX_FRACTION = 0.01
-#: Levels whose short side is under this are not checked: with only a few
-#: hundred blocks, ordinary ETC1S colour error reaches about 2% (1.82% at 127x95
-#: on an RGB texture). The levels users see at normal zoom are well above it.
-TEXTURE_CHECK_MIN_DIM = 256
+#: Levels with fewer 4x4 blocks than a 256x256 level are not checked.
+TEXTURE_CHECK_MIN_BLOCKS = 64 * 64
+#: Rows compared at a time, to bound memory on large levels.
+_CHECK_STRIP_ROWS = 1024
 
 
 @dataclass(frozen=True)
@@ -360,6 +379,10 @@ def block_defect_fraction(encoded, reference,
     Block means rather than pixels: ETC1S error is per-pixel noise within a
     block, while the defect replaces whole blocks with a flat wrong colour.
     A partial edge row/column of blocks is ignored.
+
+    Works in strips of :data:`_CHECK_STRIP_ROWS` rows, on 16-pixel block sums in
+    integers (``|mean diff| > t`` is ``|sum diff| > 16 t``), so memory stays
+    small even for memory-mapped 16K levels.
     """
     import numpy as np
 
@@ -367,26 +390,39 @@ def block_defect_fraction(encoded, reference,
     if h == 0 or w == 0:
         return 0.0
 
-    def means(a):
-        a = a[:h, :w].astype(np.float32)
-        return a.reshape(h // 4, 4, w // 4, 4, -1).mean(axis=(1, 3))
+    def block_sums(a, y0, y1):
+        a = np.asarray(a[y0:y1, :w])
+        return a.reshape((y1 - y0) // 4, 4, w // 4, 4, -1).sum(
+            axis=(1, 3), dtype=np.int32)
 
-    diff = np.abs(means(encoded) - means(reference)).max(axis=-1)
-    return float((diff > threshold).mean())
+    bad = 0
+    for y0 in range(0, h, _CHECK_STRIP_ROWS):
+        y1 = min(y0 + _CHECK_STRIP_ROWS, h)
+        diff = np.abs(block_sums(encoded, y0, y1) - block_sums(reference, y0, y1))
+        bad += int((diff.max(axis=-1) > threshold * 16).sum())
+    return bad / ((h // 4) * (w // 4))
 
 
 def check_levels(encoded: Sequence, reference: Sequence, *,
-                 min_dim: int = TEXTURE_CHECK_MIN_DIM,
+                 min_blocks: int = TEXTURE_CHECK_MIN_BLOCKS,
                  max_fraction: float = TEXTURE_DEFECT_MAX_FRACTION
                  ) -> TextureCheckResult:
     """Compare decoded mip chains level by level (largest first), stopping at
-    the first level whose short side is under ``min_dim``."""
+    the first level with fewer than ``min_blocks`` 4x4 blocks.
+
+    The thresholds come from the catalog triage: defective ETC1S encodes reached
+    7.8-17.8% at their worst level and clean ones stayed under 0.25%. Below
+    about 4,096 blocks, ordinary ETC1S colour error alone reaches about 2%
+    (1.82% at 127x95). Counting blocks rather than the short side still checks
+    long, thin atlases (an 8192x240 level has 122,880 blocks). A texture too
+    small for any level to qualify gives an empty result.
+    """
     if len(encoded) != len(reference):
         raise ValueError(f'mip chains differ in length: {len(encoded)} encoded '
                          f'vs {len(reference)} reference levels')
     fractions = []
     for enc, ref in zip(encoded, reference):
-        if min(enc.shape[:2]) < min_dim:
+        if (enc.shape[0] // 4) * (enc.shape[1] // 4) < min_blocks:
             break
         if enc.shape != ref.shape:
             raise ValueError(f'level {len(fractions)}: encoded {enc.shape} vs '
@@ -397,7 +433,7 @@ def check_levels(encoded: Sequence, reference: Sequence, *,
 
 def validate_ktx2(png: PathLike, ktx2: PathLike, *,
                   tmp_dir: Optional[PathLike] = None,
-                  min_dim: int = TEXTURE_CHECK_MIN_DIM,
+                  min_blocks: int = TEXTURE_CHECK_MIN_BLOCKS,
                   max_fraction: float = TEXTURE_DEFECT_MAX_FRACTION
                   ) -> TextureCheckResult:
     """Check every mip level of the encoded ``ktx2`` against ``png`` (the image
@@ -405,9 +441,10 @@ def validate_ktx2(png: PathLike, ktx2: PathLike, *,
 
     The reference is ``png`` through the encode's own mip generation, left
     uncompressed (:func:`reference_ktx2_cmd`), so only compression error remains.
-    Both chains are decoded with ``ktx extract``. The work files (an uncompressed
-    8K chain is ~200 MB) live in a temporary directory under ``tmp_dir`` that is
-    removed afterwards, so ``--keep-tmp`` archives don't carry them.
+    Both chains are decoded with ``ktx extract`` into a temporary directory under
+    ``tmp_dir`` (an uncompressed 8K chain is ~200 MB on disk) that is removed
+    afterwards, so ``--keep-tmp`` archives don't carry them. The levels are
+    memory-mapped and compared in strips, so memory use stays small.
     """
     tools.require('ktx')
     with tempfile.TemporaryDirectory(prefix='texcheck-', dir=tmp_dir) as work:
@@ -416,12 +453,17 @@ def validate_ktx2(png: PathLike, ktx2: PathLike, *,
         tools.run(reference_ktx2_cmd(Path(png), ref_ktx2))
         reference = _decode_levels(ref_ktx2, work / 'reference', transcode=False)
         encoded = _decode_levels(Path(ktx2), work / 'encoded', transcode=True)
-        return check_levels(encoded, reference, min_dim=min_dim,
-                            max_fraction=max_fraction)
+        result = check_levels(encoded, reference, min_blocks=min_blocks,
+                              max_fraction=max_fraction)
+        # Close the memory maps before the directory is removed (Windows can't
+        # delete a mapped file).
+        del reference, encoded
+        return result
 
 
 def _decode_levels(ktx2: Path, out_dir: Path, *, transcode: bool) -> List:
-    """Every mip level of ``ktx2`` as an RGB uint8 array, largest first."""
+    """Every mip level of ``ktx2`` as a read-only, memory-mapped RGB uint8
+    array, largest first."""
     import numpy as np
 
     width, height = _ktx2_dimensions(ktx2)
@@ -446,11 +488,12 @@ def _decode_levels(ktx2: Path, out_dir: Path, *, transcode: bool) -> List:
     arrays = []
     for i in range(len(levels)):
         w, h = max(1, width >> i), max(1, height >> i)
-        a = np.fromfile(levels[i], dtype=np.uint8)
-        if a.size != w * h * 3:
-            raise RuntimeError(f'{ktx2} level {i}: {a.size} bytes, expected '
+        size = levels[i].stat().st_size
+        if size != w * h * 3:
+            raise RuntimeError(f'{ktx2} level {i}: {size} bytes, expected '
                                f'{w}x{h} RGB8 ({w * h * 3})')
-        arrays.append(a.reshape(h, w, 3))
+        arrays.append(np.memmap(levels[i], dtype=np.uint8, mode='r',
+                                shape=(h, w, 3)))
     return arrays
 
 

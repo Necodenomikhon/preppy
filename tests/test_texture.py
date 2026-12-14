@@ -239,12 +239,12 @@ def test_check_levels_flags_a_defective_level():
     enc = [a.copy() for a in ref]
     enc[1][:64, :] = 150  # 25% of level 1's blocks
 
-    res = texture.check_levels(enc, ref, min_dim=256, max_fraction=0.01)
+    res = texture.check_levels(enc, ref, min_blocks=64 * 64, max_fraction=0.01)
     assert res.level_fractions == (0.0, pytest.approx(0.25))  # level 2 skipped
     assert res.worst_level == 1
     assert not res.passed
 
-    res = texture.check_levels(ref, ref, min_dim=256, max_fraction=0.01)
+    res = texture.check_levels(ref, ref, min_blocks=64 * 64, max_fraction=0.01)
     assert res.passed and res.worst_level is None
 
 
@@ -252,7 +252,39 @@ def test_check_levels_skips_small_levels():
     np = pytest.importorskip('numpy')
     ref = [np.full((s, s, 3), 200, dtype=np.uint8) for s in (512, 128)]
     enc = [ref[0].copy(), np.full((128, 128, 3), 100, dtype=np.uint8)]
-    assert texture.check_levels(enc, ref, min_dim=256, max_fraction=0.01).passed
+    assert texture.check_levels(enc, ref, min_blocks=64 * 64, max_fraction=0.01).passed
+
+
+def test_check_levels_checks_thin_atlases():
+    # A long, thin atlas has a short side under 256 px but plenty of blocks; it
+    # must be checked, not skipped as "small" (review on #6).
+    np = pytest.importorskip('numpy')
+    ref = [np.full((240, 8192, 3), 200, dtype=np.uint8),
+           np.full((120, 4096, 3), 200, dtype=np.uint8)]
+    enc = [a.copy() for a in ref]
+    enc[0][:, :2048] = 150
+    res = texture.check_levels(enc, ref)
+    assert res.level_fractions == (pytest.approx(0.25), 0.0)
+    assert not res.passed
+
+
+def test_check_levels_empty_when_every_level_is_small():
+    np = pytest.importorskip('numpy')
+    ref = [np.full((s, s, 3), 200, dtype=np.uint8) for s in (128, 64)]
+    assert texture.check_levels(ref, ref).level_fractions == ()
+
+
+def test_block_defect_fraction_across_strips(monkeypatch):
+    # Strip processing must count every block once, including a partial last
+    # strip and a partial edge row/column of blocks.
+    np = pytest.importorskip('numpy')
+    monkeypatch.setattr(texture, '_CHECK_STRIP_ROWS', 8)
+    ref = np.full((22, 18, 3), 200, dtype=np.uint8)   # 5x4 whole blocks
+    enc = ref.copy()
+    enc[16:20, 0:4] = 150   # a block in the last, partial strip
+    enc[4:8, 12:16] = 150   # one in the first strip
+    enc[20:22, :] = 0       # the partial edge row is ignored
+    assert texture.block_defect_fraction(enc, ref) == pytest.approx(2 / 20)
 
 
 def test_check_levels_rejects_mismatched_chains():
@@ -303,6 +335,16 @@ def test_decode_levels_reads_a_mip_chain(monkeypatch, tmp_path):
     assert [a.shape[:2] for a in levels] == [(8, 8), (4, 4), (2, 2), (1, 1)]
 
 
+def test_decode_levels_memory_maps_the_levels(monkeypatch, tmp_path):
+    # The check maps the decoded levels rather than loading them, so a 16K
+    # chain doesn't have to fit in memory (review on #6).
+    np = pytest.importorskip('numpy')
+    _fake_extract(monkeypatch, [f'output_level{i}.raw' for i in range(4)])
+    levels = texture._decode_levels(_ktx2_header(tmp_path / 'a.ktx2'),
+                                    tmp_path / 'out', transcode=True)
+    assert all(isinstance(a, np.memmap) for a in levels)
+
+
 def test_require_patched_ktx(monkeypatch):
     # An unpatched ktx writes flat grey blocks into large bright areas (preppy#5),
     # so ETC1S refuses to run without the patch marker. UASTC is unaffected.
@@ -312,6 +354,42 @@ def test_require_patched_ktx(monkeypatch):
     texture.require_patched_ktx('uastc')
     monkeypatch.setenv(texture.tools.KTX_PATCHES_ENV, texture.REQUIRED_KTX_PATCH)
     texture.require_patched_ktx('etc1s')
+
+
+def test_require_patched_ktx_message_names_only_cli_options(monkeypatch):
+    # The message reaches CLI users through SystemExit (review on #6).
+    monkeypatch.delenv(texture.tools.KTX_PATCHES_ENV, raising=False)
+    with pytest.raises(RuntimeError) as e:
+        texture.require_patched_ktx('etc1s')
+    assert '--allow-unpatched-ktx' in str(e.value)
+    assert 'allow_unpatched=' not in str(e.value)
+
+
+def test_fixed_ktx_release_passes_without_a_patch(monkeypatch):
+    # Once a KTX-Software release ships the fix (KTX-Software#1336), that release
+    # or later needs no patch; earlier ones are still refused.
+    monkeypatch.delenv(texture.tools.KTX_PATCHES_ENV, raising=False)
+    monkeypatch.setattr(texture, 'KTX_FIXED_RELEASE', (5, 0, 0, 3))
+    monkeypatch.setattr(texture.tools, 'ktx_release', lambda: (5, 0, 0, 3))
+    texture.require_patched_ktx('etc1s')
+    monkeypatch.setattr(texture.tools, 'ktx_release',
+                        lambda: (5, 0, 0, texture.tools.KTX_FINAL))
+    texture.require_patched_ktx('etc1s')
+    monkeypatch.setattr(texture.tools, 'ktx_release', lambda: (5, 0, 0, 2))
+    with pytest.raises(RuntimeError, match=r'v5\.0\.0-rc3 or later'):
+        texture.require_patched_ktx('etc1s')
+    monkeypatch.setattr(texture.tools, 'ktx_release', lambda: None)
+    with pytest.raises(RuntimeError):
+        texture.require_patched_ktx('etc1s')
+
+
+def test_no_fixed_release_never_reads_the_ktx_version(monkeypatch):
+    monkeypatch.delenv(texture.tools.KTX_PATCHES_ENV, raising=False)
+    monkeypatch.setattr(texture, 'KTX_FIXED_RELEASE', None)
+    def boom():
+        raise AssertionError('ktx_release() should not be called')
+    monkeypatch.setattr(texture.tools, 'ktx_release', boom)
+    assert texture.ktx_has_encoder_fix() is False
 
 
 def test_encode_ktx2_refuses_unpatched_ktx(monkeypatch, tmp_path):

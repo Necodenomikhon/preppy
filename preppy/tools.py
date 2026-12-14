@@ -19,6 +19,7 @@ what is available, and :func:`require` in the leaf modules to fail early with an
 actionable message when a needed tool is missing or too old.
 """
 
+import functools
 import os
 import platform
 import re
@@ -247,15 +248,50 @@ def format_report(statuses: Dict[str, ToolStatus]) -> str:
     return '\n'.join(lines)
 
 
-#: Environment variable in which a build declares the KTX-Software patches its
-#: ``ktx`` was built with (ids separated by whitespace or commas). The preppy
-#: container sets it for the patches in docker/patches/ktx-software/. Patched and
-#: unpatched builds report the same ``ktx --version``, so this declaration is the
-#: only way preppy can tell them apart.
+#: Where a build declares the KTX-Software patches its ``ktx`` carries; patched
+#: and unpatched builds print the same ``ktx --version`` (preppy#5).
 KTX_PATCHES_ENV = 'PREPPY_KTX_PATCHES'
 
 
 def ktx_patches() -> Tuple[str, ...]:
-    """The declared ``ktx`` patch ids (see :data:`KTX_PATCHES_ENV`), sorted."""
+    """The declared ``ktx`` patch ids, sorted.
+
+    Read from :data:`KTX_PATCHES_ENV`, separated by whitespace or commas. The
+    preppy images set it from the patches in docker/patches/ktx-software/.
+    """
     raw = os.environ.get(KTX_PATCHES_ENV, '')
     return tuple(sorted({p for p in re.split(r'[\s,]+', raw) if p}))
+
+
+_KTX_RELEASE_RE = re.compile(r'v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?')
+#: The release-candidate slot of a final release, so it sorts after its rcs.
+KTX_FINAL = 1 << 30
+
+
+def parse_ktx_release(text: str) -> Optional[Tuple[int, int, int, int]]:
+    """``(major, minor, patch, rc)`` from ``ktx --version`` output.
+
+    ``rc`` is :data:`KTX_FINAL` for a final release, so tuples compare in release
+    order: ``v5.0.0-rc2`` < ``v5.0.0-rc3`` < ``v5.0.0``. A build between
+    releases (``v5.0.0-rc2-66-g…``) reads as the release it follows.
+    """
+    m = _KTX_RELEASE_RE.search(text or '')
+    if not m:
+        return None
+    rc = int(m.group(4)) if m.group(4) is not None else KTX_FINAL
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), rc
+
+
+@functools.lru_cache(maxsize=None)
+def ktx_release() -> Optional[Tuple[int, int, int, int]]:
+    """The installed ``ktx``'s release (:func:`parse_ktx_release`), or ``None``
+    when it isn't found or its version can't be read. Cached per process."""
+    exe = TOOLS['ktx'].executable
+    if shutil.which(exe) is None:
+        return None
+    try:
+        proc = sp.run([exe, '--version'], capture_output=True, text=True,
+                      timeout=_VERSION_TIMEOUT)
+    except (OSError, sp.TimeoutExpired):
+        return None
+    return parse_ktx_release((proc.stdout or '') + (proc.stderr or ''))
