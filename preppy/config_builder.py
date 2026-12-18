@@ -15,7 +15,7 @@ from typing import (Container, Dict, Iterable, List, Mapping, Optional,
 
 from natsort import natsorted
 
-from preppy.manifest import object_prefix
+from preppy.manifest import group_path, object_prefix
 from preppy.obj_helpers import _mtllibs, parse_material_textures
 from preppy.texture import parse_hex_color
 
@@ -26,8 +26,9 @@ ALLOWED_CHARS = 'letters, digits, ".", "_" and "-"'
 _UNSAFE_RUN = re.compile(r'[^A-Za-z0-9._-]+')
 _BOUNDARY = '_-. '
 
-OBJECT_KEYS = {'id', 'prefix', 'title', 'titles', 'inventory', 'description',
-               'credit', 'date', 'units', 'nodataFill', 'variants'}
+OBJECT_KEYS = {'id', 'prefix', 'title', 'titles', 'subtitle', 'inventory',
+               'group', 'shortTitle', 'description', 'credit', 'date',
+               'units', 'nodataFill', 'variants'}
 VARIANT_KEYS = {'suffix', 'label', 'obj', 'default', 'nodataFill', 'credit',
                 'date', 'method', 'description'}
 
@@ -81,7 +82,7 @@ def _split_name(stem: str, separator: str):
     return head, tail
 
 
-def _strip_shared_prefix(stems: Sequence[str]) -> List[str]:
+def strip_shared_prefix(stems: Sequence[str]) -> List[str]:
     """Drop a prefix shared by every stem, cut back to a word boundary, so
     ``obj01_rgb`` / ``obj01_ir`` propose ``rgb`` / ``ir``."""
     if len(stems) < 2:
@@ -149,11 +150,21 @@ def group_objs(objs: Sequence[Path], group_by: str = 'folder',
         taken.add(name_key(key))
         suffixes = [s for _, s in members]
         if group_by == 'folder':
-            suffixes = _strip_shared_prefix(suffixes)
+            suffixes = strip_shared_prefix(suffixes)
         suffixes = _dedupe([slugify(s, 'variant') for s in suffixes])
         result[key] = [{'path': p, 'suffix': s}
                        for (p, _), s in zip(members, suffixes)]
     return result
+
+
+def propose_suffixes(objs: Sequence[Path], beside: Sequence[Path],
+                     taken: Iterable[str]) -> List[str]:
+    """Variant suffixes for ``objs`` joining an object that has the files in
+    ``beside`` and the suffixes in ``taken``: their file names, minus any
+    prefix they all share."""
+    stems = strip_shared_prefix([p.stem for p in [*objs, *beside]])
+    names = [slugify(s, 'variant') for s in stems[:len(objs)]]
+    return _dedupe([*taken, *names])[-len(names):]
 
 
 def config_obj_path(obj: Path, data_root: Path) -> str:
@@ -212,7 +223,8 @@ def _first_use(seen: Dict[str, Tuple[int, str]], name: str,
     return first if first[0] != index else None
 
 
-def _check_fill(where: str, entry: Mapping) -> List[str]:
+def check_fill(where: str, entry: Mapping) -> List[str]:
+    """The problem with an entry's ``nodataFill``, if any, as a list."""
     fill = entry.get('nodataFill')
     if fill is None:
         return []
@@ -255,7 +267,16 @@ def validate_config(config) -> List[str]:
                           f'{first[0]}')
         if not isinstance(obj.get('title'), str) or not obj['title']:
             errors.append(f'{where}: missing "title"')
-        errors += _check_fill(where, obj)
+        try:
+            group_path(obj)
+        except ValueError:
+            errors.append(f'{where}: "group" must be a title or a list of '
+                          f'titles, none of them empty')
+        if 'shortTitle' in obj and (not isinstance(obj['shortTitle'], str)
+                                    or not obj['shortTitle']):
+            errors.append(f'{where}: "shortTitle" must be non-empty text; '
+                          f'leave it out to list the object by its title')
+        errors += check_fill(where, obj)
 
         prefix = object_prefix(obj)
         if is_url_safe(prefix) and (first := _first_use(prefixes, prefix, i)):
@@ -294,32 +315,123 @@ def _validate_variants(where: str, variants: list) -> List[str]:
                              'case on macOS and Windows)'))
         if not isinstance(var.get('obj'), str) or not var['obj']:
             errors.append(f'{vwhere}: missing "obj" (the OBJ file path)')
-        errors += _check_fill(vwhere, var)
+        errors += check_fill(vwhere, var)
         defaults += var.get('default') is True
     if defaults > 1:
         errors.append(f'{where}: more than one variant is marked default')
     return errors
 
 
+#: Object keys in the order the schema documents them; others follow.
+OBJECT_KEY_ORDER = ('id', 'prefix', 'title', 'titles', 'subtitle', 'inventory',
+                    'group', 'shortTitle', 'description', 'credit', 'date',
+                    'units', 'nodataFill', 'variants')
+VARIANT_KEY_ORDER = ('suffix', 'label', 'obj', 'default', 'nodataFill',
+                     'credit', 'date', 'method', 'description')
+
+#: Separates nested catalog groups when one is typed as text.
+GROUP_SEP = '>'
+
+
+def without_nulls(entry: Mapping) -> Dict:
+    """``entry`` without its null fields, which mean the same as leaving them
+    out; except for ``nodataFill``, where null turns off an inherited color."""
+    return {k: v for k, v in entry.items()
+            if v is not None or k == 'nodataFill'}
+
+
+def _ordered(entry: Mapping, order: Sequence[str]) -> Dict:
+    """``entry`` without nulls (see :func:`without_nulls`), with known keys in
+    ``order``, then any others."""
+    keys = [k for k in order if k in entry]
+    keys += [k for k in entry if k not in order]
+    return without_nulls({k: entry[k] for k in keys})
+
+
+def ordered_object(obj: Mapping) -> Dict:
+    """An object entry with keys in schema order; None values dropped."""
+    return _ordered(obj, OBJECT_KEY_ORDER)
+
+
+def ordered_variant(var: Mapping) -> Dict:
+    """A variant entry with keys in schema order; None values dropped."""
+    return _ordered(var, VARIANT_KEY_ORDER)
+
+
+def format_group(group) -> Optional[str]:
+    """A config ``group`` as typed text: ``"Collection > P.Herc. 118"``."""
+    if not group:
+        return None
+    path = [group] if isinstance(group, str) else group
+    return f' {GROUP_SEP} '.join(path)
+
+
+def parse_group(text: Optional[str]):
+    """Typed group text as a config ``group``: a title, a list of titles when
+    nested, or None. Raises ``ValueError`` on an empty level."""
+    if not text:
+        return None
+    path = [t.strip() for t in text.split(GROUP_SEP)]
+    if not all(path):
+        raise ValueError(f'Each group needs a title on both sides of '
+                         f'"{GROUP_SEP}", e.g. "Collection {GROUP_SEP} '
+                         f'P.Herc. 118".')
+    return path[0] if len(path) == 1 else path
+
+
+def propose_short_title(title: str, group) -> str:
+    """An object's proposed name within its group: its title without a
+    leading group title, so "P.Herc. 118, Cr. 1" under "P.Herc. 118" is
+    "Cr. 1". Otherwise the title itself."""
+    if group:
+        inner = group if isinstance(group, str) else group[-1]
+        if title.startswith(inner):
+            rest = title[len(inner):]
+            name = rest.lstrip(' ,;:-/\u2013\u2014')
+            # Without a separator, "P.Herc. 11" would cut "P.Herc. 118" short.
+            if name and name != rest:
+                return name
+    return title
+
+
+def short_title(title: str, group) -> Optional[str]:
+    """The name proposed for an object titled ``title`` in ``group``, or None
+    when that's the title itself or there is no group."""
+    if not group:
+        return None
+    short = propose_short_title(title, group)
+    return None if short == title else short
+
+
 def build_variant(suffix: str, obj: str, *, label: Optional[str] = None,
                   default: bool = False) -> Dict:
     """A variant entry with keys in the documented order; empty fields omitted."""
-    var = {'suffix': suffix}
-    if label:
-        var['label'] = label
-    var['obj'] = obj
-    if default:
-        var['default'] = True
-    return var
+    return ordered_variant({'suffix': suffix, 'label': label or None,
+                            'obj': obj, 'default': True if default else None})
 
 
 def build_object(object_id: str, title: str, variants: List[Dict],
                  **fields) -> Dict:
     """An object entry; ``fields`` holds optional metadata (empty ones dropped)."""
-    obj = {'id': object_id, 'title': title}
-    for key in ('inventory', 'description', 'credit', 'date', 'units',
-                'nodataFill'):
-        if fields.get(key):
-            obj[key] = fields[key]
-    obj['variants'] = variants
-    return obj
+    keep = {k: v for k, v in fields.items()
+            if k in OBJECT_KEY_ORDER and v}
+    return ordered_object({'id': object_id, 'title': title, **keep,
+                           'variants': variants})
+
+
+def propose_object(proposed_id: str, members: List[Dict], *, data_root: Path,
+                   defaults: Optional[Mapping] = None) -> Dict:
+    """A new object built from proposed values alone: its ID as the title,
+    each OBJ a variant (the first opens first), and ``defaults`` (group,
+    credit, date, nodataFill, units) for the rest."""
+    defaults = defaults or {}
+    group = defaults.get('group')
+    variants = [build_variant(m['suffix'],
+                              config_obj_path(m['path'], data_root),
+                              default=(i == 0))
+                for i, m in enumerate(members)]
+    return build_object(
+        proposed_id, proposed_id, variants, group=group,
+        shortTitle=short_title(proposed_id, group),
+        **{k: defaults.get(k) for k in ('credit', 'date', 'nodataFill',
+                                        'units')})
