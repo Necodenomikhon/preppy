@@ -66,7 +66,8 @@ OBJ files the config already uses are skipped, so you can run the same command
 again after adding files. A new file that belongs with one object in the config
 (it's in the same folder, or has the same name with `--group-by name`) is added
 to that object as a variant; use the same `--group-by` as before. Other new files
-become new objects.
+become new objects. `--group-by name` splits each file name at its last `_`
+(`frag01_rgb.obj` is object `frag01`, variant `rgb`); `--separator` changes it.
 
 ### The menu
 
@@ -152,7 +153,9 @@ Renaming, moving or removing objects and variants changes their output files and
 viewer links. When you save, `preppy-config` compares the config with the one you
 opened and lists what to do about the output you already have: what to move away
 before rebuilding, what to delete afterwards, which viewer links stop working,
-and the `preppy-merge-items` command that updates a catalog.
+and the `preppy-merge-items` command that updates a catalog. Folders are named
+as `preppy` writes them by default: if you build with `--objects-dir`, they're
+inside that folder.
 
 ### Paths and checks
 
@@ -194,7 +197,7 @@ full schema and [`templates/mvs-example.json`](templates/mvs-example.json) for a
 worked example. Each variant's texture(s) are resolved transitively from its
 OBJ's `map_Kd` — no texture paths in the config normally.
 
-To write a config by answering prompts instead of by hand, see
+To write and edit a config from a menu instead of by hand, see
 [Creating a config](#creating-a-config).
 
 Relative `obj` paths resolve against `--data-root` (default: the current working
@@ -315,8 +318,9 @@ preppy-merge-items rebuilt/ new/ --update catalog/
 An object already in the catalog is replaced without `--overwrite` (that is what
 an update is), and moves if its group changed. It goes where its build put it, so
 build with `--objects-dir` to match a catalog that keeps objects deeper, such as
-`voyager/<id>/`. If its folder changed, the old folder is deleted. Duplicate IDs *among the sources* are still an error. The
-catalog is rewritten in place, so leave out `-o`.
+`voyager/<id>/`. If its folder changed, the old folder is deleted. Duplicate IDs
+*among the sources* are still an error. The catalog is rewritten in place, so
+leave out `-o`.
 
 Merging works on whole objects, not variants. If one run built an object's RGB
 variant and another its IR variant, the later copy replaces the earlier one. To
