@@ -61,63 +61,115 @@ pipeline still runs — thumbnails fall back to a texture crop.
 
 ## Creating a config
 
-`preppy-config` writes the input config for you. Give it your OBJ files, or the
-folders that hold them. It groups the files into objects, proposes an ID for
-each object and variant, then asks for titles and other details:
+`preppy-config` writes and edits the input config for you, from a menu. Give it
+your OBJ files, or the folders that hold them. It groups the files into objects
+(by default one object per folder, each OBJ file a variant such as RGB or IR),
+proposes an ID, title and variant IDs for each, and opens the menu:
 
 ```shell
 preppy-config meshes/ -o config.json --credit "(c) University of Kentucky"
 preppy-config meshes/*.obj --group-by name    # frag01_rgb.obj -> object frag01, variant rgb
-preppy-config new-meshes/ --append            # add objects to an existing config.json
+preppy-config PHerc0118/ --catalog-group "P.Herc. 118"   # list them together on the website
+preppy-config -o config.json                  # change a config you already have
+preppy-config meshes/ --yes                   # add with the proposed values and save, no menu
 ```
 
-When it finishes, it prints the `preppy` command to run next.
+If the config file (`-o`, default `config.json`) already exists, it is opened and
+new objects are added to it; `--force` starts from an empty config instead.
+OBJ files the config already uses are skipped, so you can run the same command
+again after adding files. A new file that belongs with one object in the config
+(it's in the same folder, or has the same name with `--group-by name`) is added
+to that object as a variant; use the same `--group-by` as before. Other new files
+become new objects. `--group-by name` splits each file name at its last `_`
+(`frag01_rgb.obj` is object `frag01`, variant `rgb`); `--separator` changes it.
 
-### Grouping files into objects
+### The menu
 
-Each OBJ file becomes one **variant**, such as RGB or IR, and the viewer can
-switch between an object's variants. Choose how files are grouped into
-**objects** to match your folders:
+The main menu lists the config's objects the way the website's catalog will:
+under their groups, by their name in the group. Objects are numbered in that
+order:
 
-- `--group-by folder` (default): one object per folder. `frag01/frag01_rgb.obj`
-  and `frag01/frag01_ir.obj` become object `frag01` with variants `rgb` and
-  `ir`. A start shared by every file name in the folder, like `frag01_`, is
-  left out of the variant IDs.
-- `--group-by name`: split each file name at its last `_` (set another
-  character with `--separator`). Use this when the variants of one object are in
-  one folder together, or each in a folder of their own:
-  `Original/possum_detail2.obj` and `UV/possum_uv.obj` become object `possum`
-  with variants `detail2` and `uv`.
+```text
+config.json: 4 objects
+----------------------
+     Naples
+       P.Herc. 118
+  1)     PHerc0118Cr01  Cr. 1  (2 variants)
+  2)     PHerc0118Cr02  Cr. 2  (2 variants)
+  3)   PHerc0021        P.Herc. 21  (1 variant)
+  4) avocado            Avocado  (1 variant)
+[A]dd OBJ files, [E]dit, [G]roup, [M]ove, [R]emove, [S]ave, or [Q]uit?
+```
 
-### Answering the prompts
+- **Add** more OBJ files or folders, sorted into objects and variants as above.
+- **Edit** one object: its fields are listed with numbers; type a number to
+  change that field, `V` to add, change, remove or move out its variants, then
+  `A` to accept your changes or `C` to cancel them.
+- **Group** puts several objects in one catalog group at once, and proposes each
+  one's name in the group from its title, so `P.Herc. 118, Cr. 1` in group
+  `P.Herc. 118` is listed as `Cr. 1`. Names you set yourself are kept.
+- **Move** turns objects into variants of another object. It asks for each
+  variant's ID and name. No scan's credit, capture date or background color
+  changes.
+- **Remove** objects from the config.
+- **Save** writes the config, once it has no problems, and ends. If the file
+  can't be written, it asks for another file name. **Quit** ends without saving,
+  after asking if there are unsaved changes.
 
-Each prompt shows a proposed value in brackets. Press Enter to accept it, type
-your own, or type `-` to leave an optional field empty. `--yes` accepts every
-proposed value without asking, which is handy for a first draft you then edit by
-hand.
+If files were grouped wrongly, **Move** puts objects together, and **Move out**
+(in an object's variants, under `V`) takes variants out into a new object. If
+everything was grouped wrongly, it's quicker to start over with the other
+`--group-by` and `--force`.
 
-| Prompt | Config field | Used for |
+To back out of any question, press Ctrl-C: it goes back to the menu you came
+from and keeps your other changes. In a menu, Ctrl-C leaves it: you're asked
+first if that would lose changes, and pressing Ctrl-C again means yes.
+
+In a terminal, each answer starts with the current value already filled in:
+press Enter to keep it, edit it first, or delete it to leave an optional field
+empty. Catalog groups already in the config are offered as you type, and
+picking several objects is a checkbox list (Space ticks, Enter accepts). When
+input comes from a pipe or script, each answer is a line instead: the current
+value is shown in brackets, Enter keeps it, and `-` clears an optional field.
+
+| Field | Config key | Used for |
 | --- | --- | --- |
-| Object ID | `id` | Output folder and file names |
+| Object ID | `id` | Viewer links (`?object=`), and output names unless the folder is set |
+| Output folder | `prefix` | Output folder and file names; the same as the ID unless you set it |
 | Title | `title` | Object name shown in the viewer |
-| Inventory number | `inventory` | Shown under the title in the viewer |
-| Description | `description` | Stored in the manifest |
-| Credit line | `credit` | Stored in the manifest |
-| Capture date | `date` | Stored in the manifest |
-| Texture background color to paint over | `nodataFill` | Solid color filling the unused parts of the texture, which preppy replaces so it doesn't bleed into the edges |
-| Variant ID | `suffix` | Variant file names and links to a variant |
+| Subtitle | `subtitle` | Shown under the title in the viewer |
+| Catalog group | `group` | Group the object is listed under on the website, e.g. `P.Herc. 118`. Type `Collection > P.Herc. 118` to nest groups |
+| Name in group | `shortTitle` | The object's name under its group, e.g. `Cr. 1`; the title unless you set it |
+| Inventory number | `inventory` | Stored in the manifest |
+| Description* | `description` | Stored in the manifest |
+| Credit line* | `credit` | Stored in the manifest |
+| Capture date* | `date` | Stored in the manifest |
+| Texture background color* | `nodataFill` | Solid color filling the unused parts of the texture, which preppy paints over so it doesn't bleed into the edges. `off` turns off one that would otherwise apply |
+| Variant ID | `suffix` | Variant file names and links to a variant (`&variant=`) |
 | Variant name | `label` | Shown in the viewer's variant switcher |
-| Variant the viewer opens first | `"default": true` | The variant that loads first |
+| Imaging method | `method` | Stored in the manifest, per variant |
+| Default variant | `"default": true` | The variant the viewer opens first |
 
-Your answers for credit line, capture date and background color are proposed
-again for the next object, so a batch only needs them typed once. To propose
-them for the first object too, pass `--credit`, `--date` and `--nodata-fill`.
-`--units` sets the units for every object without asking; preppy assumes `cm`
-when it's left out.
+Fields marked * can be set for the object, for a variant, or both: a variant
+without its own uses the object's. The background color depends on how each model
+was made, so check it for each variant.
 
-Some fields aren't asked for: `prefix`, `titles`, and each variant's own
-`credit`, `date`, `method` and `description`. Add them to the file by hand if you
-need them; see the [schema](templates/prep-models.schema.json).
+New objects get `--catalog-group`, `--credit`, `--date`, `--nodata-fill` and
+`--units` when you pass them; preppy assumes `cm` when the units are left out.
+Files added to an existing object get the credit, date and background color you
+pass, but keep the object's units: you're warned if you pass different ones.
+Translated titles (`titles`) aren't in the menu; add them to the file by hand,
+see the [schema](templates/prep-models.schema.json).
+
+### Changing a config you've already built
+
+Renaming, moving or removing objects and variants changes their output files and
+viewer links. When you save, `preppy-config` compares the config with the one you
+opened and lists what to do about the output you already have: what to move away
+before rebuilding, what to delete afterwards, which viewer links stop working,
+and the `preppy-merge-items` command that updates a catalog. Folders are named
+as `preppy` writes them by default: if you build with `--objects-dir`, they're
+inside that folder.
 
 ### Paths and checks
 
@@ -125,15 +177,16 @@ OBJ paths are written relative to `--data-root` (default: the current folder).
 Pass the same folder to `preppy --data-root` when you build. Files outside it are
 written with their full path.
 
-Before asking anything, `preppy-config`:
+Before opening the menu, `preppy-config`:
 
 - stops if an input doesn't exist or isn't an OBJ file;
 - warns about any OBJ whose material (`.mtl`) or texture file is missing, since
   preppy will fail on it until it's fixed;
-- stops if the config file can't be written there, so you don't lose your
-  answers;
-- stops if the config file already exists. Use `--append` to add objects to it,
-  or `--force` to replace it.
+- stops if the config file can't be written there, so you don't lose your work (a
+  missing folder is created when you save);
+- stops if an existing config file has problems the menu can't fix, such as a
+  misspelled field; fix those in a text editor first;
+- notes any other problems in it, which you can fix from the menu before saving.
 
 IDs may only use letters, digits, `.`, `_` and `-`. Object IDs and variant IDs
 within an object must be unique even ignoring capitalization: `ir` and `IR`
@@ -158,7 +211,7 @@ full schema and [`templates/mvs-example.json`](templates/mvs-example.json) for a
 worked example. Each variant's texture(s) are resolved transitively from its
 OBJ's `map_Kd` — no texture paths in the config normally.
 
-To write a config by answering prompts instead of by hand, see
+To write and edit a config from a menu instead of by hand, see
 [Creating a config](#creating-a-config).
 
 Relative `obj` paths resolve against `--data-root` (default: the current working
@@ -172,12 +225,17 @@ Output layout (per-object directory named by `prefix`, defaults to `id`):
 
 ```
 out/
-  index.json                          # optional host archive listing
+  index.json                          # catalog tree for host sites
   <prefix>/
     manifest.json                     # the scene the viewer loads
     <prefix>_<suffix>.<hash>.glb      # one self-contained glb per variant
     <prefix>_thumb.jpg                # default-variant thumbnail (model preview)
 ```
+
+To match a catalog that keeps its objects one folder down, such as herc-website's
+`voyager/<id>/`, build with `--objects-dir voyager`: each object goes in
+`out/voyager/<prefix>/`, `index.json` stays in `out/` and links into it, and
+merging the build into such a catalog keeps that layout.
 
 Asset filenames carry an inputs+config content hash by default (served
 `immutable`); `manifest.json` / `index.json` keep stable names and hold the
@@ -194,6 +252,7 @@ current hashed URIs. Useful flags:
 | `--nodata-fill COLOR` | default atlas no-data fill (hex, `#` optional) to back-fill from the nearest chart pixel |
 | `--no-hash-names` | stable asset names (not cacheable `immutable`) |
 | `--data-root DIR` | root that relative `obj` paths resolve against (default: CWD) |
+| `--objects-dir DIR` | put each object folder in `DIR` inside the output (e.g. `voyager`); `index.json` links into it |
 | `--uri PREFIX` | absolute-URL prefix for manifest `uri`s |
 | `--prune` | delete hashed assets no longer referenced by a manifest |
 | `--prune-keep N` | with `--prune`, also keep the newest `N` prior generations of each variant (rollover window; default `0`) |
@@ -211,6 +270,108 @@ missing the run falls back to the texture center-crop (`--thumbnail-mode
 texture`) automatically.
 
 Run `preppy -h` for the complete list.
+
+### The catalog index
+
+`index.json` lists a run's objects as the tree a host site builds its sidebar
+from. Groups hold objects, and can hold other groups:
+
+```json
+[
+  {"title": "P.Herc. 118", "subitems": [
+    {"title": "Cr. 1", "object": "PHerc0118Cr01",
+     "manifest": "PHerc0118Cr01/manifest.json",
+     "thumb": "PHerc0118Cr01/PHerc0118Cr01_thumb.jpg"}
+  ]},
+  {"title": "Avocado", "object": "avocado", "manifest": "avocado/manifest.json"}
+]
+```
+
+An object's `group` in the config names the group it's listed under: one title,
+or a list of titles for nested groups (`["Collection", "P.Herc. 118"]`). Objects
+with the same group title are listed together, and objects without a group sit
+at the top level. In the tree an object is listed by its `shortTitle` (its name
+within the group, such as `Cr. 1`), or by its `title` when that isn't set. Its
+`manifest.json` always keeps the full `title`.
+
+Groups appear in the order of their first object in the config, and objects keep
+their config order. `preppy-merge-items` sorts the merged catalog.
+
+### Merging catalogs
+
+Objects built in separate runs (or on separate machines) combine into one
+servable catalog with `preppy-merge-items`. Each object folder is copied into
+the output folder and the `index.json` catalogs are merged:
+
+```shell
+preppy-merge-items run1/ run2/ run3/ -o catalog/
+```
+
+The object ID is the merge key, and groups with the same title merge into one.
+Fields you added by hand to a group or an object are kept, and so are empty
+groups. Relative `manifest`/`thumb` URIs are preserved by keeping each object's
+folder name. Duplicate IDs across sources are an error — pass `--overwrite` to
+keep the last source's copy. Two objects can't share a folder, even one whose
+name differs only in capitalization, and one can't be inside another's. An
+object's folder is the one holding its manifest, so catalogs that keep objects
+deeper (`voyager/<id>/`) work too. The whole merge is checked before anything is
+copied, and one that fails partway puts the output folder back as it was. A
+folder holding OBJ files is never replaced or deleted, and neither is one that
+preppy didn't write, unless the catalog lists it. `-o` replaces the output
+folder's `index.json`, so use `--update` to add to an existing catalog. Every
+level of the merged catalog is sorted by title in natural order ("P.Herc. 2"
+before "P.Herc. 10"); `--no-sort` keeps source order instead. An `index.json`
+from an earlier preppy release, a flat `{"objects": [...]}` list, is read as
+ungrouped objects.
+
+To add a few objects to a catalog that already exists, `--update` merges them in
+place instead of rebuilding the whole thing — only the named sources' object
+folders are copied, and every other object's folder is left as it is:
+
+```shell
+preppy-merge-items rebuilt/ new/ --update catalog/
+```
+
+An object already in the catalog is replaced without `--overwrite` (that is what
+an update is), and moves if its group changed. It goes where its build put it, so
+build with `--objects-dir` to match a catalog that keeps objects deeper, such as
+`voyager/<id>/`. If its folder changed, the old folder is deleted. Duplicate IDs
+*among the sources* are still an error. The catalog is rewritten in place, so
+leave out `-o`.
+
+Merging works on whole objects, not variants. If one run built an object's RGB
+variant and another its IR variant, the later copy replaces the earlier one. To
+have both, list them under one object in the config and rebuild it.
+
+`--index-only` merges the listings and copies or deletes no object folders, for
+a catalog whose files live somewhere this machine cannot reach — point it at a
+copy of the remote `index.json`:
+
+```shell
+preppy-merge-items new/ --update ./catalog-index/index.json --index-only
+```
+
+Objects a catalog lists at a full URL stay listed, and their files are never
+touched.
+
+`--remove ID` takes an object out of a catalog: it's dropped from `index.json`
+and, with `--update`, its folder is deleted. Repeat it to remove several. After
+renaming an object, add the rebuilt object and remove the old ID in one step:
+
+```shell
+preppy-merge-items --update catalog/ --remove frag01            # just remove it
+preppy-merge-items rebuilt/ --update catalog/ --remove frag01   # replace a renamed object
+```
+
+An ID that isn't in the catalog or the sources is an error, and nothing
+changes. So is removing an ID that one of the sources provides during an
+`--update`: leave out `--remove` to replace the object with the source's copy.
+A folder another object still uses is kept. With `--index-only`, only the
+listing changes.
+
+Passing `.json` files instead of folders runs the deprecated `items.json`
+document-list merge (`--merge-duplicates`, `--sort-key`); `--update`,
+`--index-only` and `--remove` do not apply to it.
 
 ### Hosting / caching
 

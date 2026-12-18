@@ -103,8 +103,8 @@ def test_pipeline_emits_manifest_and_assets(sample):
 
     # index.json lists the object with a thumbnail.
     index = json.loads((out_dir / 'index.json').read_text())
-    assert [o['id'] for o in index['objects']] == ['MVS']
-    assert index['objects'][0]['thumb'] == 'MVS/MVS_thumb.jpg'
+    assert [o['object'] for o in index] == ['MVS']
+    assert index[0]['thumb'] == 'MVS/MVS_thumb.jpg'
     assert (out_dir / 'MVS' / 'MVS_thumb.jpg').is_file()
 
     # per-object manifest shape.
@@ -130,6 +130,20 @@ def test_pipeline_emits_manifest_and_assets(sample):
 
     # tmp cleaned by default.
     assert not (out_dir / 'tmp').exists()
+
+
+def test_pipeline_objects_dir(sample):
+    config_path, out_dir = sample
+    _run(config_path, out_dir, '--objects-dir', 'voyager', '--prune')
+    index = json.loads((out_dir / 'index.json').read_text())
+    assert index[0]['manifest'] == 'voyager/MVS/manifest.json'
+    assert index[0]['thumb'] == 'voyager/MVS/MVS_thumb.jpg'
+    man = json.loads((out_dir / index[0]['manifest']).read_text())
+    for v in man['variants']:  # relative to the manifest, so unchanged
+        assert (out_dir / 'voyager' / 'MVS' / v['uri']).is_file(), v['uri']
+    assert (out_dir / index[0]['thumb']).is_file()
+    assert sorted(p.name for p in out_dir.iterdir()) == ['index.json',
+                                                         'voyager']
 
 
 def test_pipeline_no_hash_names_stable_assets(sample):
